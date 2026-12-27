@@ -1,0 +1,71 @@
+import re, hashlib, json, sys, zipfile, tarfile, urllib.request, tempfile, shutil, os
+from pathlib import Path
+root=Path.cwd()
+def info(msg):
+    print(msg,flush=True)
+def download(url,name,sha):
+    target=root/'downloads'/name
+    target.parent.mkdir(exist_ok=True)
+    for attempt in range(3):
+        if not target.exists():
+            info('下载 '+name)
+            part=target.with_suffix('.part')
+            try:
+                with urllib.request.urlopen(url,timeout=60) as src,part.open('wb') as dest:
+                    shutil.copyfileobj(src,dest,1024*1024)
+                part.replace(target)
+            except OSError:
+                if attempt==2:raise
+                continue
+        with target.open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()==sha:return target
+        target.unlink()
+    raise ValueError('下载未通过校验 '+name)
+def wheel(package,version):
+    url='https://pypi.org/pypi/'+package+'/'+version+'/json'
+    with urllib.request.urlopen(url,timeout=40) as response:
+        docs=json.load(response)
+    candidates=[d for d in docs['urls'] if d['filename'].endswith(('-cp312-cp312-win_amd64.whl','-py3-none-win_amd64.whl','-py3-none-any.whl','-py2.py3-none-any.whl','-cp312-abi3-win_amd64.whl'))]
+    if not candidates:
+        candidates=[d for d in docs['urls'] if re.search(r'-cp3(?:[6-9]|1[0-2])-abi3-win_amd64\.whl$',d['filename'])]
+    if not candidates:raise ValueError('找不到 Windows Python 3.12 包 '+package)
+    d=candidates[0]
+    if not d['url'].startswith('https://files.pythonhosted.org/'):raise ValueError('来源异常')
+    with zipfile.ZipFile(download(d['url'],d['filename'],d['digests']['sha256'])) as z:
+        z.extractall('runtime')
+        for f in z.namelist():
+            m=re.match(r'[^/]+\.data/(?:purelib|platlib)/(.+)$',f)
+            if m and not f.endswith('/'):
+                dst=root/'runtime'/m[1]
+                if not dst.resolve().is_relative_to((root/'runtime').resolve()):raise ValueError('路径异常')
+                dst.parent.mkdir(exist_ok=True,parents=True)
+                shutil.copyfile(root/'runtime'/f,dst)
+for item in ['setuptools==78.1.1','numpy==1.26.4','PyYAML==6.0.3','ctranslate2==4.6.3','sentencepiece==0.2.1','sherpa-onnx-core==1.13.8','sherpa-onnx==1.13.8']:
+    wheel(*item.split('=='))
+model=root/'model'
+model.mkdir(exist_ok=True)
+oldpath=Path(sys.argv[1]) if len(sys.argv)>1 else None
+base='https://github.com/k2-fsa/sherpa-onnx/releases/download/'
+for key,url,sha in [
+ ('asr',base+'asr-models/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05.tar.bz2','bdf2c0f2474d34bf479871b0f298c74a6f6bf15f24a492dc5401aa3041811915'),
+ ('translate-zh_en-1_9','https://argos-net.com/v1/translate-zh_en-1_9.argosmodel','62e7af5a3a48b530e47b7b3e5c78c2de79073ecd815750d2bf3ab35b4a67da2d'),
+ ('tts',base+'tts-models/vits-piper-en_US-ljspeech-medium-int8.tar.bz2','24dc3bd77dd48c291e52c297878d3437c9492f245d823d7f6a06c4bbb67f4b6b')]:
+    folder=model/key
+    if folder.is_dir():continue
+    if oldpath and (oldpath/key).is_dir():
+        info('复用本地模型 '+key)
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            copy=Path(tmp)/key
+            shutil.copytree(oldpath/key,copy)
+            copy.rename(folder)
+        continue
+    f=download(url,url.split('/')[-1],sha)
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        if f.suffix=='.argosmodel':
+            with zipfile.ZipFile(f) as z:z.extractall(tmp,[name for name in z.namelist() if '/stanza/' not in name])
+            origin=Path(tmp)/key
+        else:
+            with tarfile.open(f) as archive:archive.extractall(tmp,filter='data')
+            origin=Path(tmp)/f.name.removesuffix('.tar.bz2')
+        origin.rename(folder)
+info('本地组件准备完毕')

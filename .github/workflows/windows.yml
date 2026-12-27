@@ -1,0 +1,30 @@
+name: Build Ripple Fish
+on:
+  push:
+    paths:
+      - 'build.ps1'
+      - 'voice.py'
+      - '*.cs'
+      - 'setup.py'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build x64 EXE and run offline checks
+        shell: powershell
+        run: .\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ripple-Fish-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

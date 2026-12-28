@@ -1,29 +1,34 @@
-import re, hashlib, json, sys, zipfile, tarfile, urllib.request, tempfile, shutil, os
+import re, hashlib, json, sys, zipfile, tarfile, urllib.request, tempfile, shutil, os, time
 from pathlib import Path
 root=Path.cwd()
+headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36','Accept':'*/*'}
 def info(msg):
     print(msg,flush=True)
 def download(url,name,sha):
     target=root/'downloads'/name
     target.parent.mkdir(exist_ok=True)
-    for attempt in range(3):
+    for attempt in range(4):
         if not target.exists():
             info('下载 '+name)
             part=target.with_suffix('.part')
             try:
-                with urllib.request.urlopen(url,timeout=60) as src,part.open('wb') as dest:
+                request=urllib.request.Request(url,headers=headers)
+                with urllib.request.urlopen(request,timeout=60) as src,part.open('wb') as dest:
                     shutil.copyfileobj(src,dest,1024*1024)
                 part.replace(target)
-            except OSError:
-                if attempt==2:raise
+            except OSError as error:
+                info('下载失败（第 %d 次）：%s'%(attempt+1,error))
+                if attempt==3:raise
+                time.sleep(min(2**attempt,10))
                 continue
         with target.open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest()==sha:return target
+        info('校验失败，删除重下：'+name)
         target.unlink()
     raise ValueError('下载未通过校验 '+name)
 def wheel(package,version):
     url='https://pypi.org/pypi/'+package+'/'+version+'/json'
-    with urllib.request.urlopen(url,timeout=40) as response:
+    with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=40) as response:
         docs=json.load(response)
     candidates=[d for d in docs['urls'] if d['filename'].endswith(('-cp312-cp312-win_amd64.whl','-py3-none-win_amd64.whl','-py3-none-any.whl','-py2.py3-none-any.whl','-cp312-abi3-win_amd64.whl'))]
     if not candidates:

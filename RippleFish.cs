@@ -56,7 +56,7 @@ class RippleFish : Form {
         B("虚拟声卡",621,18,115,false,delegate{Open("https://vb-audio.com/Cable/");});
         Rule(65);
         Hint("合成声音",25,81);
-        provider=C(121,82,292,"Fish Audio  ·  免费测试","本地英文  ·  完全离线");
+        provider=C(121,82,292,"Fish Audio  ·  API 低延迟","本地英文  ·  完全离线");
         Hint("场景",432,81);
         mode=C(490,82,244,"工作与日常","ARC Raiders  弧光猎人");
         Hint("Fish 密钥",25,122);
@@ -64,8 +64,14 @@ class RippleFish : Form {
         B("获取密钥",617,118,118,false,delegate{Open("https://fish.audio/app/developers/get-started/");});
         Hint("声音链接",25,161);
         voice=TBox(121,161,484);voice.Text="933563129e564b19a115bedd57b7406a";
+        string builtin=Path.Combine(folder,"builtin.txt");
+        if(File.Exists(builtin)){
+            string[] defaults=File.ReadAllLines(builtin,Encoding.UTF8);
+            if(defaults.Length>0)key.Text=defaults[0].Trim();
+            if(defaults.Length>1)voice.Text=defaults[1].Trim();
+        }
         B("声音库",617,157,118,false,delegate{Open("https://fish.audio/");});
-        L("默认使用公开示例音色，可换成自己的链接或 ID。密钥只在本次运行中使用。",121,190,612,26,muted,13,false);
+        L("默认使用公开示例音色，可换成自己的链接或 ID。密钥只在本机使用。",121,190,612,26,muted,13,false);
         Rule(225);
         Hint("麦克风",25,240);mic=C(121,240,352);
         hot=C(485,240,102,"F8","F9","F10","F6","F7");
@@ -163,16 +169,37 @@ class RippleFish : Form {
                 review=review.Checked,preview=test, @out=Device(output)});
             UpdateControls();
             var thread=new System.Threading.Thread(new System.Threading.ThreadStart(delegate{
+                string detail="";
                 try{
+                    var errors=new StringBuilder();
+                    p.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){
+                        if(e.Data==null)return;
+                        lock(errors){
+                            errors.AppendLine(e.Data);
+                            if(errors.Length>4000)errors.Remove(0,errors.Length-4000);
+                        }
+                    };
                     p.BeginErrorReadLine();
                     string s;
                     while((s=p.StandardOutput.ReadLine())!=null){
                         string[] rec=json.Deserialize<string[]>(s);
                         UI(delegate{if(worker==p)Receive(rec[0],rec[1]);});
                     }
+                    lock(errors){
+                        string[] rows=errors.ToString().Split(new char[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+                        for(int i=rows.Length-1;i>=0;i--){
+                            if(rows[i].Trim().Length>0){detail=rows[i].Trim();break;}
+                        }
+                    }
+                    int cut=detail.IndexOf(": ");
+                    if(cut>0&&cut<60)detail=detail.Substring(cut+2);
                 }catch{}
                 UI(delegate{
-                    if(worker==p){worker=null;ready=false;stage.Text="引擎已退出";UpdateControls();p.Dispose();}
+                    if(worker==p){
+                        worker=null;ready=false;stage.Text="引擎已退出";
+                        if(detail.Length>0){status.Text="引擎启动失败";source.Text="引擎错误："+detail;}
+                        UpdateControls();p.Dispose();
+                    }
                 });
             }));
             thread.IsBackground=true;thread.Start();
@@ -195,9 +222,5 @@ class RippleFish : Form {
         var p=worker;worker=null;ready=false;
         if(p!=null){try{if(!p.HasExited)p.Kill();}catch{}p.Dispose();}
         status.Text="已停止";stage.Text="";UpdateControls();
-    }
-    [STAThread] public static void Main(){
-        Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new RippleFish());
     }
 }

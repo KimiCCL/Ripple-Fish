@@ -1,5 +1,5 @@
 import os, sys, base64, struct, ctypes as c, collections, re, time
-import queue,json,threading,ssl,http.client,urllib.parse
+import queue,json,threading,ssl,http.client,urllib.parse,urllib.request
 from pathlib import Path
 lock=threading.Lock()
 def tell(k,s):
@@ -207,18 +207,39 @@ if cfg['fish']:
         reference=found[1]
     reference=reference.lower()
 connection=None
+FISH_WAIT=45.0
+def fish_proxy():
+    try:
+        if urllib.request.proxy_bypass('api.fish.audio'):return None
+        raw=urllib.request.getproxies().get('https') or urllib.request.getproxies().get('http')
+        if not raw:return None
+        if '://' not in raw:raw='http://'+raw
+        p=urllib.parse.urlparse(raw)
+        if p.scheme!='http' or not p.hostname:return None
+        auth={}
+        if p.username is not None:
+            token=base64.b64encode((urllib.parse.unquote(p.username)+':'+urllib.parse.unquote(p.password or '')).encode()).decode('ascii')
+            auth['Proxy-Authorization']='Basic '+token
+        return (p.hostname,p.port or 80,auth)
+    except Exception:return None
+proxy=fish_proxy()
+def fish_connection(deadline):
+    if proxy:
+        conn=http.client.HTTPSConnection(proxy[0],proxy[1],timeout=max(.5,deadline-now()),context=ssl.create_default_context())
+        conn.set_tunnel('api.fish.audio',443,headers=proxy[2])
+        return conn
+    return http.client.HTTPSConnection('api.fish.audio',timeout=max(.5,deadline-now()),context=ssl.create_default_context())
 def fish(text,stamp):
     global connection
-    deadline=max(now()+.9,stamp+4.7)
-    if connection is None:
-        connection=http.client.HTTPSConnection('api.fish.audio',timeout=max(.5,deadline-now()),context=ssl.create_default_context())
+    deadline=max(now()+3.0,stamp+FISH_WAIT)
+    if connection is None:connection=fish_connection(deadline)
     body=json.dumps(dict(text=text,reference_id=reference,format='pcm',sample_rate=24000,
-         chunk_length=100,latency='balanced',normalize=True,language='en')).encode()
+         chunk_length=100,latency='low',normalize=True,language='en')).encode()
     if connection.sock:connection.sock.settimeout(max(.4,deadline-now()))
-    connection.request('POST','/v1/tts',body,{'Authorization':'Bearer '+api,'Content-Type':'application/json','model':'s3-pro-free'})
+    connection.request('POST','/v1/tts',body,{'Authorization':'Bearer '+api,'Content-Type':'application/json','model':'s3-pro'})
     if connection.sock:connection.sock.settimeout(max(.4,deadline-now()))
     reply=connection.getresponse()
-    if reply.status!=200:raise ValueError({401:'Fish 密钥无效',402:'Fish 账户额度不足',403:'没有此声音的使用权限',400:'请检查声音 ID',429:'Fish 免费测试限流'}.get(reply.status,'Fish 返回 '+str(reply.status)))
+    if reply.status!=200:raise ValueError({400:'请检查声音 ID',401:'Fish 密钥无效',402:'Fish 账户额度不足',403:'没有此声音的使用权限',407:'代理认证失败',429:'Fish 请求限流',500:'Fish 服务内部错误',502:'Fish 服务暂时不可用',503:'Fish 服务繁忙',504:'Fish 服务响应超时'}.get(reply.status,'Fish 返回 '+str(reply.status)))
     if reply.headers.get_content_type() not in ('audio/pcm','application/octet-stream','audio/raw','audio/x-pcm'):
         raise ValueError('Fish 返回了非 PCM 数据，未播放')
     pending=b''
@@ -230,7 +251,7 @@ def fish(text,stamp):
         pending+=chunk
         if not sent:
             if now()>deadline:raise TimeoutError()
-            if len(pending)<1920:continue
+            if len(pending)<4800:continue
             if pending[:4] in (b'RIFF',b'OggS'):raise ValueError('Fish 返回了错误格式')
         size=len(pending)//2*2
         if size:
@@ -245,9 +266,10 @@ if sys.argv[1]=='check':
         sock=None
         def request(self,method,path,body,headers):
             assert method=='POST' and path=='/v1/tts'
-            assert headers['model']=='s3-pro-free'
+            assert headers['model']=='s3-pro'
             d=json.loads(body)
             assert (d['format'],d['sample_rate'],d['language'])==('pcm',24000,'en')
+            assert d['latency']=='low'
         def makefile(self,*args):return io.BytesIO(b'HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nContent-Length: 18000\r\n\r\n'+b'\x55\x00'*9000)
         def getresponse(self):
             response=http.client.HTTPResponse(self)
@@ -315,7 +337,7 @@ def voice_thread():
             if connection:
                 connection.close()
                 connection=None
-            why='Fish 等待超时' if isinstance(e,TimeoutError) else str(e) if isinstance(e,(ValueError,RuntimeError)) else '合成或连接失败，请检查网络与输出设备'
+            why='Fish 等待超过 %d 秒（网络或服务排队）'%FISH_WAIT if isinstance(e,TimeoutError) else str(e) if isinstance(e,(ValueError,RuntimeError)) else '合成或连接失败，请检查网络与输出设备'
             tell('error',why+('，已中断，不重复播报' if began else '，本句未播出'))
 def commands():
     while True:

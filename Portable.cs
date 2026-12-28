@@ -7,9 +7,26 @@ using System.IO.Compression;
 using System.Windows.Forms;
 using System.Threading;
 public class Portable {
+    static void Cleanup(string root,string home){
+        try{
+            foreach(Process p in Process.GetProcessesByName("Ripple-Fish")){
+                if(p.Id!=Process.GetCurrentProcess().Id)return;
+            }
+            foreach(Process p in Process.GetProcessesByName("python")){
+                try{if(p.MainModule.FileName.StartsWith(root,StringComparison.OrdinalIgnoreCase))return;}
+                catch{}
+            }
+            foreach(string dir in Directory.GetDirectories(root,"app-*")){
+                if(string.Equals(Path.GetFullPath(dir),Path.GetFullPath(home),StringComparison.OrdinalIgnoreCase))continue;
+                try{Directory.Delete(dir,true);}catch{}
+            }
+        }catch{}
+    }
     static string Prepare(){
         var first=Assembly.GetExecutingAssembly();
-        string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RippleFish");
+        string root=Environment.GetEnvironmentVariable("RIPPLEFISH_HOME");
+        if(string.IsNullOrEmpty(root))root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RippleFish");
+        else root=Path.GetFullPath(root);
         string build=first.ManifestModule.ModuleVersionId.ToString("N");
         string home=Path.Combine(root,"app-"+build);
         string dict=Path.Combine(root,"phrases.txt");
@@ -33,6 +50,7 @@ public class Portable {
                         if(Directory.Exists(temp))Directory.Delete(temp,true);
                     }
                 }
+                Cleanup(root,home);
             }finally{mutex.ReleaseMutex();}
         }
         return home;
@@ -49,10 +67,24 @@ public class Portable {
             return p.ExitCode;
         }
     }
+    static void SaveCheckError(string home,string text){
+        string overrideRoot=Environment.GetEnvironmentVariable("RIPPLEFISH_HOME");
+        string[] paths={
+            string.IsNullOrEmpty(home)?null:Path.Combine(home,"check-error.txt"),
+            string.IsNullOrEmpty(overrideRoot)?null:Path.Combine(overrideRoot,"RippleFishCheck.txt"),
+            Path.Combine(Path.GetTempPath(),"RippleFishCheck.txt"),
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"RippleFishCheck.txt")
+        };
+        foreach(string path in paths){
+            if(string.IsNullOrEmpty(path))continue;
+            try{Directory.CreateDirectory(Path.GetDirectoryName(path));File.WriteAllText(path,text,Encoding.UTF8);}catch{}
+        }
+    }
     [STAThread] public static int Main(string[] args){
         bool check=args.Length==1 && args[0]=="--check";
+        string home=null;
         try{
-            string home=Prepare();
+            home=Prepare();
             if(check){
                 int result=Test(home,"check");
                 return result==0?Test(home,"list"):result;
@@ -62,7 +94,7 @@ public class Portable {
             Application.Run(new RippleFish(home));
             return 0;
         }catch(Exception e){
-            if(check)File.WriteAllText(Path.Combine(Path.GetTempPath(),"RippleFishCheck.txt"),e.ToString());
+            if(check)SaveCheckError(home,e.ToString());
             else MessageBox.Show(e.Message,"Ripple Fish 启动失败");
             return 1;
         }

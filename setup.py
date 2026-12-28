@@ -53,6 +53,7 @@ oldpath=Path(sys.argv[1]) if len(sys.argv)>1 else None
 base='https://github.com/k2-fsa/sherpa-onnx/releases/download/'
 for key,url,sha in [
  ('asr',base+'asr-models/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05.tar.bz2','bdf2c0f2474d34bf479871b0f298c74a6f6bf15f24a492dc5401aa3041811915'),
+ ('translate-en_zh-1_9','https://argos-net.com/v1/translate-en_zh-1_9.argosmodel','433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab'),
  ('translate-zh_en-1_9','https://argos-net.com/v1/translate-zh_en-1_9.argosmodel','62e7af5a3a48b530e47b7b3e5c78c2de79073ecd815750d2bf3ab35b4a67da2d'),
  ('tts',base+'tts-models/vits-piper-en_US-ljspeech-medium-int8.tar.bz2','24dc3bd77dd48c291e52c297878d3437c9492f245d823d7f6a06c4bbb67f4b6b')]:
     folder=model/key
@@ -74,3 +75,9 @@ for key,url,sha in [
             origin=Path(tmp)/f.name.removesuffix('.tar.bz2')
         origin.rename(folder)
 info('本地组件准备完毕')
+archive='llama-b13733-bin-win-cpu-x64.zip'
+llama=download('https://github.com/ggml-org/llama.cpp/releases/download/b13733/'+archive,
+               archive,'0fe30e1333eaf1ffa085372efd5b1830edf431259450a5ce5db07f465c0b0c68')
+with zipfile.ZipFile(llama) as z:
+    z.extractall('native',[f for f in z.namelist() if f.startswith('ggml-cpu-') or
+                  f in ('ggml.dll','ggml-base.dll','llama.dll','libomp.dll','LICENSE-LLVM-OpenMP')])

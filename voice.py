@@ -49,7 +49,8 @@ class Wave:
         mm(self.fn('Open')(c.byref(self.h),int(index),fmt,0,0,0))
         if mic:
             for _ in range(48):self.push(bytes(960))
-            mm(w.waveInStart(self.h))
+    def start(self):mm(w.waveInStart(self.h))
+    def stop(self):mm(w.waveInStop(self.h))
     def fn(self,op):return getattr(w,self.name+op)
     def push(self,pcm):
         buf=c.create_string_buffer(pcm,len(pcm))
@@ -82,7 +83,7 @@ def recog():
         decoder=p+'decoder.onnx',sample_rate=16000,num_threads=1,
         decoding_method='modified_beam_search',max_active_paths=4,
         enable_endpoint_detection=True,rule1_min_trailing_silence=1.5,
-        rule2_min_trailing_silence=.72,rule3_min_utterance_length=12.)
+        rule2_min_trailing_silence=.44,rule3_min_utterance_length=12.)
 def loadtts():
     p='model/tts/'
     v=so.OfflineTtsVitsModelConfig(model=p+'en_US-ljspeech-medium.onnx',tokens=p+'tokens.txt',data_dir=p+'espeak-ng-data')
@@ -140,7 +141,7 @@ game=pairs("""别开枪我只是来做任务的=Don't shoot! I'm just here for a
 拉我一下=Get me up!
 他大残了=He's one shot!""")
 if Path("arc.txt").is_file():game={**pairs(Path("arc.txt").read_text(encoding="utf-8-sig")),**game}
-dictpath=Path('../phrases.txt') if Path.cwd().name.startswith('app-') else Path('phrases.txt')
+dictpath=Path(os.environ.get('RIPPLE_DICTIONARY','phrases.txt'))
 custom=pairs(dictpath.read_text(encoding='utf-8-sig',errors='replace')) if dictpath.is_file() and sys.argv[1]!='check' else {}
 items=pairs("""狼群|狼群雷=Wolfpack
 山猫=Bobcat
@@ -160,32 +161,184 @@ items=pairs("""狼群|狼群雷=Wolfpack
 肾上腺素针剂=Adrenaline Shot
 高级机械元件=Advanced Mechanical Components
 钢弹簧=Steel Spring""")
-def translate(text,arc):
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from phrases import Comms
+from dialogue import Decoder, Dialogue, speech_parts
+from functools import lru_cache
+
+@lru_cache(maxsize=2)
+def conversation(arc):
+    return Comms(arc,['common.txt'] if arc else ['common.txt','work.txt'])
+
+general.update(pairs("""等我一下哈|等我一会儿|稍等一会儿|等我一下啊=Give me a sec.
+我刚没听清|刚才没听清|我刚才没听清=Sorry, I missed that.
+你刚才说什么|刚说啥|你说啥=Sorry, what was that?
+我刚掉线了|我这边刚掉线了=I got disconnected.
+我这边有点卡|我有点卡=I'm lagging a bit.
+你那边声音有点小|你声音有点小=You're a little quiet.
+我这边没问题|我这边可以=Works for me.
+没事不着急|没事你慢慢来|不用急=No rush.
+我都可以|我都行|都行=I'm good either way.
+你看着办吧|你决定吧=Up to you.
+我没听懂你能换个说法吗=I didn't catch that. Can you put it another way?
+是我搞错了|我搞错了=My bad.
+我不是这个意思|我不是那个意思=That's not what I meant.
+我知道你什么意思了|我明白你的意思了=I get what you mean.
+我想一下|让我想想=Let me think.
+我先看看|我看一下=Let me take a look.
+你方便的时候发我就行=Just send it over when you get a chance.
+方便的话发我一下|能发给我吗=Can you send it over?
+我等会儿发你|我一会发给你=I'll send it over in a bit.
+我确认下再回你|我查一下再回复你|我确认一下再回你=Let me check and get back to you.
+我现在有点忙晚点聊=I'm a bit busy. Let's talk later.
+咱们回头聊|回头聊|晚点聊=Talk to you later.
+行啊|可以啊|没问题啊=Sounds good.
+那就这么定了=It's a deal.
+我先走了|我得走了=I've gotta go.
+下次再聊=Catch you later."""))
+game.update(pairs("""我来拉你|我去拉你=I'll get you up.
+掩护我一下|帮我架一下=Cover me for a sec.
+先别冲|先别上=Don't push yet.
+等我打个药|我打个药=Let me heal up.
+我没子弹了|我没弹药了=I'm out of ammo.
+咱们撤吧|咱们走吧=Let's get out of here.
+你拿吧|你拿走吧=It's yours.
+这个给你|这个你拿着=Here, take this.
+我这有多的|我有多的=I've got extras.
+要不要一起玩|一起玩吗=Wanna play together?
+我就想做个任务|我只是做个任务=Just here for a quest.
+我来找你|我过去找你=I'm coming to you.
+我没看到他=I didn't see him."""))
+
+# Match whole words only. Keep numbers, proper names and quoted custom translations intact.
+spoken_forms={
+    'I will not':"I won't",'I am not':"I'm not",'I am':"I'm",'I will':"I'll",'I would like to':"I'd like to",'I do not':"I don't",
+    'We are':"We're",'We will':"We'll",'You are':"You're",'They are':"They're",
+    'It is':"It's",'That is':"That's",'There is':"There's",
+    'Do not':"Don't",'do not':"don't",'does not':"doesn't",'did not':"didn't",
+    'cannot':"can't",'will not':"won't",'would not':"wouldn't",'could not':"couldn't",
+    'should not':"shouldn't",'have not':"haven't",'has not':"hasn't",
+    'is not':"isn't",'are not':"aren't",'was not':"wasn't",'were not':"weren't",
+    'at the present time':'right now','in order to':'to',
+}
+spoken_re=re.compile(r"\b(?:"+ "|".join(map(re.escape,spoken_forms))+r")\b(?=\s+[A-Za-z])")
+def spoken(s):
+    return spoken_re.sub(lambda m:spoken_forms[m[0]],s)
+
+def trade(key):
+    # Request first, offer second. Preserve the speaker's role and trade direction.
+    m=re.fullmatch(r'(?:你|你能|能不能|能)?帮我留(?:一?[个张把])?(.+?)(?:吧|呗|吗)?我(?:用|拿)(?:一?[个张把])?(.+?)(?:跟你|和你)换(?:吧|行吗)?',key)
+    if not m:return ''
+    def name(s):
+        base=re.sub('蓝图$|图纸$','',s)
+        if base not in items:return ''
+        word=items[base]+(' Blueprint' if base!=s else '')
+        return ('some ' if word=='Metal Parts' else 'an ' if word[0] in 'AEIOU' else 'a ')+word
+    request,offer=map(name,m.groups())
+    if request and offer:return f"Can you save me {request}? I'll trade you {offer} for it."
+    return ''
+
+def direct(text,arc,enhanced=False):
     key=norm(text)
     if key in custom:return custom[key]
     if arc:
         if key in game:return game[key]
+        if deal:=trade(key):return deal
         for pre,fmt in [
           ('','{}'),('你有|你有没有|有没有|有','Got {}?'),('我有|我带了',"I've got {}."),
-          ('我没有|我没带',"I don't have {}."),('我在找|我想找',"I'm looking for {}."),
-          ('你要不要|你需要|你要','Do you need {}?'),('我需要|我缺','I need {}.'),
+          ('我没有|我没带',"I don't have {}."),('我在找|我想找|正在找|正在着|我在着',"I'm looking for {}."),
+          ('你要不要|你需要|你要','Need {}?'),('谁有|有没有人有','Anyone got {}?'),('你有多余的|有多余的','Got a spare {}?'),('我需要|我缺','I need {}.'),
           ('给我|能给我|能不能给我','Can you drop me {}?'),
           ('能帮我留|帮我留|给我留','Can you save me {}?')]:
             m=re.fullmatch('(?:'+pre+r')(?:一个|一张|一把)?(.+?)(蓝图|图纸)?(?:吗|么|吧)?',key)
             if not m or m[1] not in items:continue
             word=items[m[1]]+(' Blueprint' if m[2] else '')
             article='some ' if word=='Metal Parts' else 'an ' if word[0] in 'AEIOU' else 'a '
-            return fmt.format((article if pre else '')+word)
+            return fmt.format((article if pre and 'spare' not in fmt else '')+word)
     if key in general:return general[key]
-    if not re.search('[\u3400-\u9fff]',text):return text.strip()
+    table=conversation(arc)
+    if enhanced:return table.zh.get(key,'')
+    matched=table.match(text,True)
+    if matched:return matched
+    return ''
+
+def translate(text,arc):
+    return direct(text,arc) or fast(text)
+
+def fast(text):
+    if not re.search('[㐀-鿿]',text):return text.strip()
     source=tokenizer.encode(re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])','',text.strip()),out_type=str)
     words=mt.translate_batch([source],beam_size=4,max_decoding_length=min(200,len(source)*3+12))[0].hypotheses[0]
     res=''.join(words).replace('▁',' ').replace('<unk>','').strip()
-    for a,b in [('I am ',"I'm "),('I will ',"I'll "),('I cannot ',"I can't "),('We are ',"We're "),('Do not ',"Don't "),('do not ',"don't "),('did not ',"didn't ")]:
-        res=res.replace(a,b)
-    return res
+    return spoken(res)
+
+class LiveClauses:
+    """Each decoder tick is about 160 ms. Commit stable prefixes once per stream."""
+    def __init__(self,arc):
+        self.arc=arc
+        self.previous=''
+        self.offset=0
+        self.ticks=0
+
+    def update(self,text,final=False):
+        self.ticks+=1
+        tail=text[self.offset:]
+        stable=os.path.commonprefix([self.previous,text])[self.offset:]
+        self.previous=text
+        if final:
+            self.offset=max(self.offset,len(text))
+            return tail.strip()
+        if self.ticks<3 or len(stable)<3:return ''
+        cut=0
+        # Commit a complete thought, not a familiar beginning of a longer sentence.
+        for m in re.finditer(r'[。！？；]|(?=然后|但是|所以|不过|接下来|另外|要不然|要不我们|麻烦你|要不咱们|顺便|还有就是)',tail):
+            pos=m.end()
+            if 6<=pos<=len(stable) and not tail[:pos].endswith(('因为','如果','不是','不是说')):
+                cut=pos
+                break
+        if not cut and self.arc:
+            # Short time-critical calls can go out without waiting for the next clause.
+            for call in ('别开枪','不要开枪','拉我一下','快跑','前面有人','掩护我一下'):
+                if stable.startswith(call) and not tail[len(call):].startswith(('吗','不','的')):
+                    cut=len(call)
+                    break
+        if not cut and self.ticks>=15 and len(stable)>=13:
+            # Prefer the next subject after a complete predicate. Give short
+            # self-corrections and modifiers a chance to arrive before speaking.
+            for m in re.finditer(r'[，,]|(?<=[了吧吗呢啊呀的过])[ ]*(?=你|我|他|她|咱们|大家|明天|今天)',tail):
+                if 7<=m.end()<=len(stable) and not tail[m.end():].startswith(('我说错了','我刚说错')):
+                    cut=m.end()
+                    break
+        if not cut and self.ticks>=22 and len(stable)>=22:
+            for pos in range(len(stable)-2,11,-1):
+                if stable[pos-1] in '没不别未有是把在的和跟给从要会去到很还就再只也想让能得':continue
+                if re.search(r'[a-zA-Z0-9一两三四五六七八九十百千万点月周第零]',tail[pos-1]):continue
+                if self.arc and any(m.start()<pos<m.end() for m in re.finditer(item_pattern,tail)):continue
+                cut=pos
+                break
+        if not cut:return ''
+        self.offset+=cut
+        self.ticks=0
+        return tail[:cut].strip()
+
+item_pattern=re.compile('(?:'+'|'.join(map(re.escape,sorted(items,key=len,reverse=True)))+')(?:蓝图|图纸)?')
 
 if sys.argv[1]=='check':
+    assert translate('我确认一下再回复你',False)=='Let me check and get back to you.'
+    assert translate('兄弟别开枪',True)=="Don't shoot, man!"
+    assert translate('我这边有两个',True)=='Two on me!'
+    assert spoken('I will not pay 20 dollars.')=="I won't pay 20 dollars."
+    clauses=LiveClauses(True)
+    assert translate('正在着火箭手引擎',True)=="I'm looking for a Rocketeer Driver."
+    parts=[clauses.update(x) for x in ['别开枪','别开枪','别开枪','别开枪我只是路过']]
+    assert parts.count('别开枪')==1
+    assert clauses.update('别开枪我只是路过',True)=='我只是路过'
+    assert not clauses.update('别开枪我只是路过',True)
+    assert translate('你帮我留个狼群蓝图我拿安全钩跟你换',True)=="Can you save me a Wolfpack Blueprint? I'll trade you a Snap Hook for it."
+    trial=LiveClauses(False)
+    sentence='我不是不想去就是这两天实在太忙了'
+    assert not any(trial.update(sentence[:i]) for i in range(1,len(sentence)+1))
+    assert trial.update(sentence,True)==sentence
     recognizer=recog()
     local=loadtts()
     if not translate('他们今天应该可以过来',False):raise RuntimeError('翻译未返回结果')
@@ -281,6 +434,10 @@ if sys.argv[1]=='check':
     print('Local models, phrases and simulated Fish PCM streaming OK')
     sys.exit(0)
 def render(text):
+    for phrase in speech_parts(text):
+        yield from render_part(phrase)
+
+def render_part(text):
     a=local.generate(text,sid=0,speed=1.04)
     if not len(a.samples):raise ValueError('本地语音为空')
     x=np.interp(np.arange(0,len(a.samples),a.sample_rate/48000),np.arange(len(a.samples)),a.samples)
@@ -293,19 +450,28 @@ def submit(text,stamp,label):
 def voice_thread():
     global connection
     cache=collections.OrderedDict()
+    playing=False
     while True:
         out.clean()
+        if playing and not out.pending:
+            playing=False
+            tell('stage','已播完')
         try:source,stamp,label=jobs.get(timeout=.04)
         except queue.Empty:continue
         began=False
         try:
-            text=source if label in ('试听','手动') else translate(source,cfg['game'])
+            if label in ('试听','手动'):text=source
+            else:
+                tell('stage','正在翻译…')
+                text=dialogue.translate(source,stamp,
+                    lambda t:direct(t,cfg['game'],bool(dialogue.decoder and dialogue.decoder.ready)),fast)
+                label+=' · '+dialogue.method+' '
             if not text or re.search('[\u3400-\u9fff]',text):raise ValueError('译文含中文，未发送。请调整说法或手动输入英文。')
             if label not in ('试听','手动'):
                 tell('source',source)
                 tell('draft' if cfg['review'] else 'english',text)
                 if cfg['review']:continue
-            while out.pending:
+            while sum(h.size for _,h in out.pending)>96000*3:
                 out.clean()
                 time.sleep(.008)
             start=now()
@@ -329,10 +495,7 @@ def voice_thread():
             if text not in cache and sum(map(len,samples))<480000:
                 cache[text]=samples
                 if len(cache)>24:cache.popitem(last=False)
-            while out.pending:
-                out.clean()
-                time.sleep(.014)
-            tell('stage','已播完')
+            playing=True
         except Exception as e:
             if connection:
                 connection.close()
@@ -343,6 +506,11 @@ def commands():
     while True:
         try:
             msg=line()
+            if msg.get('reset'):
+                dialogue.history.reset()
+                tell('stage','已清空上下文')
+            if msg.get('heard') and dialogue.decoder:
+                dialogue.history.add('对方',msg['heard'])
             if msg.get('say'):submit(msg['say'],now(),'手动')
         except EOFError:os._exit(0)
 def newstream():
@@ -351,58 +519,102 @@ def newstream():
     while asr.is_ready(st):asr.decode_stream(st)
     return st
 def run():
-    global out,local,asr
+    global out,local,asr,dialogue
     out=Wave(cfg['out'],False)
     local=None if cfg['fish'] else loadtts()
     if cfg['preview']:
         submit('Hey, can you hear me clearly?',now(),'试听')
         threading.Thread(target=voice_thread,daemon=True).start()
         while True:time.sleep(1)
+    style=cfg.get('style','game' if cfg['game'] else 'casual')
+    decoder=Decoder(cfg['model'],style,lambda msg:tell('model',msg)) if cfg.get('model') else None
+    dialogue=Dialogue(style,decoder,custom,items)
     asr=recog()
     st=newstream()
     mic=Wave(cfg['mic'],True)
     threading.Thread(target=voice_thread,daemon=True).start()
     threading.Thread(target=commands,daemon=True).start()
-    held=False
     last=''
-    count=0
-    tell('ready','就绪，按住 F'+str(cfg['vk']-111)+' 说中文')
+    clauses=LiveClauses(cfg["game"])
+    tell('ready','就绪，按住 '+('B' if cfg['vk']==66 else 'F'+str(cfg['vk']-111))+' 说中文')
+    # GUITHREADINFO for the foreground thread on Windows x64.
+    class Focus(c.Structure):
+        _fields_=[('size',c.c_uint),('flags',c.c_uint),('active',c.c_void_p),
+                  ('focused',c.c_void_p),('other',c.c_byte*48)]
+    focus=Focus(c.sizeof(Focus))
+    def typing_here():
+        return user.GetGUIThreadInfo(0,c.byref(focus)) and focus.focused in cfg['fields']
+    held=False
+    # After a completed utterance, let the translator use the CPU during quiet
+    # gaps. Keep 240 ms of input so soft consonants are restored on speech onset.
+    quiet=collections.deque(maxlen=8)
+    waiting=False
     while True:
-        raw=mic.read()
-        if raw is None:
-            time.sleep(.004)
-            continue
         down=bool(user.GetAsyncKeyState(cfg['vk'])&0x8000)
-        if not down and not held:continue
-        if down and not held:
+        if not held:
+            if not down or (cfg['vk']==66 and typing_here()):
+                time.sleep(.008)
+                continue
+            mic.start()
             held=True
             tell('micstate','收音中')
-            continue
         end=not down
         stamp=now()
         if end:
             held=False
+            mic.stop()
+            if waiting:
+                for pcm in quiet:st.accept_waveform(16000,pcm)
+                waiting=False
+                quiet.clear()
             tell('micstate','松键，正在识别')
+            # waveInStop returns the last, partly filled packet.
+            for _ in range(len(mic.pending)):
+                raw=mic.read()
+                if raw is None:break
+                if raw:st.accept_waveform(16000,np.frombuffer(raw,dtype='<i2').astype(np.float32)/32768)
             st.accept_waveform(16000,np.zeros(24000,dtype=np.float32))
             st.input_finished()
         else:
-            st.accept_waveform(16000,np.frombuffer(raw,dtype='<i2').astype(np.float32)/32768)
+            raw=mic.read()
+            if not raw:
+                time.sleep(.004)
+                continue
+            pcm=np.frombuffer(raw,dtype='<i2').astype(np.float32)/32768
+            if waiting:
+                if np.max(np.abs(pcm))<.002:
+                    quiet.append(pcm)
+                    continue
+                for prev in quiet:st.accept_waveform(16000,prev)
+                quiet.clear()
+                waiting=False
+            st.accept_waveform(16000,pcm)
         while asr.is_ready(st):
             asr.decode_stream(st)
-            if end and asr.is_endpoint(st) and asr.get_result(st).strip():break
-        result=asr.get_result(st).strip()
-        if result and last!=result:
-            last=result
-            tell('source',result)
-        if end or asr.is_endpoint(st):
-            if result:
-                submit(result,stamp,'松键' if end else '分句')
-                count+=1
+            result=asr.get_result(st).strip()
             if end:
-                tell('micstate','未听清，请按住再说' if not count else '等候按键')
-                count=0
+                if asr.is_endpoint(st) and result:break
+                continue
+            if result and last!=result:
+                last=result
+                tell('source',result)
+            endpoint=asr.is_endpoint(st)
+            part=clauses.update(result,endpoint)
+            if part:submit(part,now(),'实时分句')
+            if endpoint:
+                waiting=True
+                st=newstream()
+                clauses=LiveClauses(cfg['game'])
+                last=''
+                break
+        if end:
+            tail=clauses.update(asr.get_result(st).strip(),True)
+            if tail:submit(tail,stamp,'尾句')
+            tell('micstate','等候按键')
             st=newstream()
+            clauses=LiveClauses(cfg['game'])
             last=''
+
 try:
     run()
 except (RuntimeError,ValueError) as e:

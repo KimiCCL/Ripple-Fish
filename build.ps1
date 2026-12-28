@@ -53,7 +53,9 @@ $sha=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
 Write-Host "EXE SHA256 $sha"
 "$sha  Ripple-Fish.exe" | Set-Content -LiteralPath '.\dist\SHA256.txt' -Encoding Ascii
 Copy-Item -LiteralPath 'README.md' -Destination '.\dist\README.txt'
-Compress-Archive -LiteralPath '.\dist\Ripple-Fish.exe','.\dist\SHA256.txt','.\dist\README.txt' -DestinationPath '.\dist\Ripple-Fish-Windows-x64.zip' -Force
+# Compress-Archive needs exclusive access even when another process only reads the EXE.
+& "$stage\runtime\python.exe" -I -B -X utf8 -m zipfile -c '.\dist\Ripple-Fish-Windows-x64.zip' '.\dist\Ripple-Fish.exe' '.\dist\SHA256.txt' '.\dist\README.txt'
+if ($LASTEXITCODE -ne 0) {throw 'Windows ZIP packaging failed'}
 Write-Host 'Built dist\Ripple-Fish-Windows-x64.zip'
 $zhash=(Get-FileHash -LiteralPath '.\dist\Ripple-Fish-Windows-x64.zip' -Algorithm SHA256).Hash
 "$zhash  Ripple-Fish-Windows-x64.zip" | Set-Content -LiteralPath '.\dist\Ripple-Fish-Windows-x64.zip.sha256' -Encoding Ascii
